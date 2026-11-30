@@ -47,7 +47,7 @@
       <div class="head-controls">
         <label class="ctl"><span>From</span><input type="date" id="f-from"></label>
         <label class="ctl"><span>To</span><input type="date" id="f-to"></label>
-        <label class="ctl"><span>Client</span><select id="f-client"></select></label>
+        <label class="ctl"><span>Client</span><input id="f-client" type="search" list="f-client-list" placeholder="All clients – type to search" autocomplete="off" spellcheck="false"><datalist id="f-client-list"></datalist></label>
         <button id="more-toggle" class="btn-ghost" type="button" aria-expanded="false">More filters</button>
         <button id="export" class="btn" type="button" title="Download the tasks in this selection as CSV">Export</button>
       </div>

@@ -87,6 +87,7 @@
   function filters() {
     const f = {};
     for (const k of F) f[k] = $('#f-' + k).value;
+    f.client = matchClient(f.client);
     f.runaway = $('#f-runaway').checked;
     return f;
   }
@@ -149,6 +150,14 @@
   const hoursWindow = (f) => (HOURS_DEMO ? [DATA.meta.window_start, DATA.meta.window_end] : [f.from, f.to]);
 
   // ---------- filters ----------
+  // Client is a type-to-search box (input + datalist). Only an exact client name (any letter case)
+  // filters; anything else, or an empty box, means all clients.
+  let CLIENTS = [];
+  function matchClient(text) {
+    const t = (text || '').trim().toLowerCase();
+    return t ? CLIENTS.find((c) => c.toLowerCase() === t) || '' : '';
+  }
+
   function fillSelect(id, values, all) {
     const s = $(id), cur = s.value;
     s.replaceChildren(el('option', { value: '' }, all), ...values.map((v) => el('option', { value: v }, v)));
@@ -158,7 +167,8 @@
   function refreshOptions() {
     const f = filters();
     const uniq = (...lists) => [...new Set(lists.flat().filter(Boolean))].sort((a, b) => a.localeCompare(b));
-    fillSelect('#f-client', uniq(DATA.tasks.map((t) => t.client), DATA.projects.map((p) => p.service_group), DATA.sessions.map((r) => r.service_group)), 'All clients');
+    CLIENTS = uniq(DATA.tasks.map((t) => t.client), DATA.projects.map((p) => p.service_group), DATA.sessions.map((r) => r.service_group));
+    $('#f-client-list').replaceChildren(...CLIENTS.map((c) => el('option', { value: c })));
     const byClient = (c) => !f.client || c === f.client;
     fillSelect('#f-service', uniq(DATA.tasks.filter((t) => byClient(t.client)).map((t) => t.service), DATA.sessions.filter((r) => byClient(r.service_group)).map((r) => r.service)), 'All services');
     fillSelect('#f-team', uniq(DATA.people.map((p) => p.team)), 'All teams');
@@ -922,6 +932,19 @@
     drawWorkload(filters());
   }));
   for (const k of [...F, 'runaway']) $('#f-' + k).addEventListener('change', () => { if (k === 'client' || k === 'team') refreshOptions(); draw(); });
+  // Client box: apply as soon as the text is a client name (picked from the list or typed in full) or cleared.
+  const clientBox = $('#f-client');
+  clientBox.addEventListener('input', () => {
+    const m = matchClient(clientBox.value);
+    if (clientBox.value.trim() && !m) return;  // still typing
+    if (m) clientBox.value = m;
+    refreshOptions();
+    draw();
+  });
+  clientBox.addEventListener('blur', () => {
+    // Text that matches no client would look like a filter that isn't applied: clear it.
+    if (clientBox.value.trim() && !matchClient(clientBox.value)) { clientBox.value = ''; refreshOptions(); draw(); }
+  });
   $('#f-reset').addEventListener('click', () => { resetFilters(); refreshOptions(); draw(); });
   $('#more-toggle').addEventListener('click', (e) => { const m = $('#more'); m.hidden = !m.hidden; e.currentTarget.setAttribute('aria-expanded', String(!m.hidden)); });
   $('#export').addEventListener('click', exportCsv);
