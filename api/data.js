@@ -32,7 +32,10 @@ export async function GET(request) {
       probe(cfg.base + '/v1/ping', { method: 'POST', headers, body: JSON.stringify({ user_id: cfg.userId }) }),
       probe('https://api.github.com/zen'),
     ]);
+    // Shape of the stored values only (never the values): catches a pasted Secret, a swapped pair or stray spaces.
+    const shape = (name) => { const v = process.env[name] || ''; return { length: v.length, trimmed_length: v.trim().length, has_space_inside: /\s/.test(v.trim()) }; };
     return Response.json({ commit: (process.env.VERCEL_GIT_COMMIT_SHA || '').slice(0, 7), region: process.env.VERCEL_REGION, rework, github,
+      key_shape: shape('REWORK_API_KEY'), password_shape: shape('REWORK_API_PASSWORD'), token_fallback_set: Boolean(process.env.REWORK_API_TOKEN),
       steps: params.get('debug') === 'full' ? await diagnose(cfg) : undefined }, { headers: { 'cache-control': 'no-store' } });
   }
   const fresh = params.has('fresh');
