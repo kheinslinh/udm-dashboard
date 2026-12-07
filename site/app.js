@@ -76,7 +76,7 @@
   let DATA = { sessions: [], projects: [], tasks: [], people: [], meta: {}, sync: null };
   let HOURS_DEMO = true;
   const state = { tab: 'dashboard', grain: 'day', wlGrain: 'day', wlStart: monday(TODAY), wlOpen: new Set() };
-  const F = ['from', 'to', 'client', 'service', 'team', 'person'];
+  const F = ['from', 'to', 'client', 'service', 'project', 'team', 'person'];
 
   async function load(name, fallback) {
     const r = await fetch(`data/${name}.json`, { cache: 'no-cache' });
@@ -104,7 +104,7 @@
 
   function scopeTasks(f, opts = {}) {
     return DATA.tasks.filter((t) => t.st !== 'cancelled' &&
-      (!f.client || t.client === f.client) && (!f.service || t.service === f.service) &&
+      (!f.client || t.client === f.client) && (!f.service || t.service === f.service) && (!f.project || t.project_id === f.project) &&
       (opts.ignoreTeam || !f.team || t.team === f.team) && (opts.ignorePerson || !f.person || t.assignee === f.person));
   }
   // A task belongs to the date range if it was due or finished in it, or is still open.
@@ -118,7 +118,7 @@
 
   function projectRows(f) {
     const tasksBy = d3.group(DATA.tasks.filter((t) => t.st !== 'cancelled'), (t) => t.project_id);
-    return DATA.projects.filter((p) => (!f.client || p.service_group === f.client) && (!f.service || p.service === f.service)).map((p) => {
+    return DATA.projects.filter((p) => (!f.client || p.service_group === f.client) && (!f.service || p.service === f.service) && (!f.project || p.project_id === f.project)).map((p) => {
       const ts = tasksBy.get(p.project_id) || [];
       const total = ts.length || p.total || 0;
       const done = ts.length ? ts.filter((t) => t.st === 'done').length : p.done || 0;
@@ -143,7 +143,7 @@
     const from = HOURS_DEMO ? DATA.meta.window_start : f.from, to = HOURS_DEMO ? DATA.meta.window_end : f.to;
     return DATA.sessions.filter((r) =>
       (!from || r.date >= from) && (!to || r.date <= to) &&
-      (!f.client || r.service_group === f.client) && (!f.service || r.service === f.service) &&
+      (!f.client || r.service_group === f.client) && (!f.service || r.service === f.service) && (!f.project || r.project_id === f.project) &&
       (opts.ignoreTeam || !f.team || r.team === f.team) && (opts.ignorePerson || !f.person || r.person === f.person) &&
       (opts.keepRunaway || f.runaway || !r.runaway));
   }
@@ -158,10 +158,12 @@
     return t ? CLIENTS.find((c) => c.toLowerCase() === t) || '' : '';
   }
 
+  // values: plain strings, or [value, label] pairs when the label differs from the value
   function fillSelect(id, values, all) {
     const s = $(id), cur = s.value;
-    s.replaceChildren(el('option', { value: '' }, all), ...values.map((v) => el('option', { value: v }, v)));
-    if (values.includes(cur)) s.value = cur;
+    const pairs = values.map((v) => (Array.isArray(v) ? v : [v, v]));
+    s.replaceChildren(el('option', { value: '' }, all), ...pairs.map(([v, l]) => el('option', { value: v }, l)));
+    if (pairs.some(([v]) => v === cur)) s.value = cur;
   }
 
   function refreshOptions() {
@@ -171,6 +173,14 @@
     $('#f-client-list').replaceChildren(...CLIENTS.map((c) => el('option', { value: c })));
     const byClient = (c) => !f.client || c === f.client;
     fillSelect('#f-service', uniq(DATA.tasks.filter((t) => byClient(t.client)).map((t) => t.service), DATA.sessions.filter((r) => byClient(r.service_group)).map((r) => r.service)), 'All services');
+    // Project: by id (names can repeat across clients); only projects of the chosen client / service
+    const projs = new Map();
+    const addProj = (id, name, client, svc) => { if (id && name && byClient(client) && (!f.service || svc === f.service) && !projs.has(id)) projs.set(id, { name, client }); };
+    for (const p of DATA.projects) addProj(p.project_id, p.project, p.service_group, p.service);
+    for (const t of DATA.tasks) addProj(t.project_id, t.project, t.client, t.service);
+    for (const r of DATA.sessions) addProj(r.project_id, r.project, r.service_group, r.service);
+    const nameCount = d3.rollup([...projs.values()], (v) => v.length, (p) => p.name);
+    fillSelect('#f-project', [...projs].map(([id, p]) => [id, nameCount.get(p.name) > 1 ? `${p.name} · ${p.client}` : p.name]).sort((a, b) => a[1].localeCompare(b[1])), 'All projects');
     fillSelect('#f-team', uniq(DATA.people.map((p) => p.team)), 'All teams');
     fillSelect('#f-person', uniq(DATA.people.filter((p) => !f.team || p.team === f.team).map((p) => p.person)), 'All people');
   }
@@ -179,7 +189,7 @@
     const start = addDays(TODAY.slice(0, 8) + '01', -1).slice(0, 8) + '01';  // first day of last month
     $('#f-from').value = start;
     $('#f-to').value = TODAY;
-    for (const k of ['client', 'service', 'team', 'person']) $('#f-' + k).value = '';
+    for (const k of ['client', 'service', 'project', 'team', 'person']) $('#f-' + k).value = '';
     $('#f-runaway').checked = false;
   }
 
@@ -606,7 +616,7 @@
     const openTasks = scopeTasks(f, { ignorePerson: true, ignoreTeam: true }).filter((t) => isOpen(t) && t.assignee);
     const tasksBy = d3.group(openTasks, (t) => t.assignee);
     const logs = DATA.sessions.filter((r) => r.date >= wFrom && r.date <= wTo && r.date < TODAY &&
-      (!f.client || r.service_group === f.client) && (!f.service || r.service === f.service) && (f.runaway || !r.runaway));
+      (!f.client || r.service_group === f.client) && (!f.service || r.service === f.service) && (!f.project || r.project_id === f.project) && (f.runaway || !r.runaway));
     const logsBy = d3.group(logs, (r) => r.person);
     const cap = (c) => c.work * BENCH_PER_DAY;
 
@@ -931,7 +941,7 @@
     document.querySelectorAll('#wl-grain button').forEach((x) => x.classList.toggle('on', x === b));
     drawWorkload(filters());
   }));
-  for (const k of [...F, 'runaway']) $('#f-' + k).addEventListener('change', () => { if (k === 'client' || k === 'team') refreshOptions(); draw(); });
+  for (const k of [...F, 'runaway']) $('#f-' + k).addEventListener('change', () => { if (k === 'client' || k === 'service' || k === 'team') refreshOptions(); draw(); });
   // Client box: apply as soon as the text is a client name (picked from the list or typed in full) or cleared.
   const clientBox = $('#f-client');
   clientBox.addEventListener('input', () => {
