@@ -47,14 +47,12 @@
       <div class="head-controls">
         <label class="ctl"><span>From</span><input type="date" id="f-from"></label>
         <label class="ctl"><span>To</span><input type="date" id="f-to"></label>
-        <label class="ctl"><span>Client</span><input id="f-client" type="search" list="f-client-list" placeholder="All clients – type to search" autocomplete="off" spellcheck="false"><datalist id="f-client-list"></datalist></label>
-        <button id="more-toggle" class="btn-ghost" type="button" aria-expanded="false">More filters</button>
         <button id="export" class="btn" type="button" title="Download the tasks in this selection as CSV">Export</button>
       </div>
     </header>
-    <section class="more" id="more" hidden aria-label="More filters">
-      <label class="ctl"><span>Service</span><select id="f-service"></select></label>
-      <label class="ctl"><span>Project</span><select id="f-project"></select></label>
+    <section class="more" id="more" aria-label="Filters">
+      <label class="ctl"><span>Client</span><input id="f-client" type="search" list="f-client-list" placeholder="All clients – type to search" autocomplete="off" spellcheck="false"><datalist id="f-client-list"></datalist></label>
+      <label class="ctl"><span>Project</span><span class="multi" id="f-project-wrap"><span id="f-project-tags"></span><input id="f-project" type="search" list="f-project-list" placeholder="All projects – type to search" autocomplete="off" spellcheck="false"></span><datalist id="f-project-list"></datalist></label>
       <label class="ctl"><span>Team</span><select id="f-team"></select></label>
       <label class="ctl"><span>Person</span><select id="f-person"></select></label>
       <label class="check"><input type="checkbox" id="f-runaway"> Include timers &gt;12h</label>

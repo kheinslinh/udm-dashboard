@@ -75,8 +75,8 @@
 
   let DATA = { sessions: [], projects: [], tasks: [], people: [], meta: {}, sync: null };
   let HOURS_DEMO = true;
-  const state = { tab: 'dashboard', grain: 'day', wlGrain: 'day', wlStart: monday(TODAY), wlOpen: new Set() };
-  const F = ['from', 'to', 'client', 'service', 'project', 'team', 'person'];
+  const state = { tab: 'dashboard', grain: 'day', wlGrain: 'day', wlStart: monday(TODAY), wlOpen: new Set(), projects: new Set() };
+  const F = ['from', 'to', 'client', 'team', 'person'];  // projects: state.projects (multi-pick)
 
   async function load(name, fallback) {
     const r = await fetch(`data/${name}.json`, { cache: 'no-cache' });
@@ -88,6 +88,7 @@
     const f = {};
     for (const k of F) f[k] = $('#f-' + k).value;
     f.client = matchClient(f.client);
+    f.projects = state.projects;
     f.runaway = $('#f-runaway').checked;
     return f;
   }
@@ -104,7 +105,7 @@
 
   function scopeTasks(f, opts = {}) {
     return DATA.tasks.filter((t) => t.st !== 'cancelled' &&
-      (!f.client || t.client === f.client) && (!f.service || t.service === f.service) && (!f.project || t.project_id === f.project) &&
+      (!f.client || t.client === f.client) && (!f.projects.size || f.projects.has(t.project_id)) &&
       (opts.ignoreTeam || !f.team || t.team === f.team) && (opts.ignorePerson || !f.person || t.assignee === f.person));
   }
   // A task belongs to the date range if it was due or finished in it, or is still open.
@@ -118,7 +119,7 @@
 
   function projectRows(f) {
     const tasksBy = d3.group(DATA.tasks.filter((t) => t.st !== 'cancelled'), (t) => t.project_id);
-    return DATA.projects.filter((p) => (!f.client || p.service_group === f.client) && (!f.service || p.service === f.service) && (!f.project || p.project_id === f.project)).map((p) => {
+    return DATA.projects.filter((p) => (!f.client || p.service_group === f.client) && (!f.projects.size || f.projects.has(p.project_id))).map((p) => {
       const ts = tasksBy.get(p.project_id) || [];
       const total = ts.length || p.total || 0;
       const done = ts.length ? ts.filter((t) => t.st === 'done').length : p.done || 0;
@@ -143,7 +144,7 @@
     const from = HOURS_DEMO ? DATA.meta.window_start : f.from, to = HOURS_DEMO ? DATA.meta.window_end : f.to;
     return DATA.sessions.filter((r) =>
       (!from || r.date >= from) && (!to || r.date <= to) &&
-      (!f.client || r.service_group === f.client) && (!f.service || r.service === f.service) && (!f.project || r.project_id === f.project) &&
+      (!f.client || r.service_group === f.client) && (!f.projects.size || f.projects.has(r.project_id)) &&
       (opts.ignoreTeam || !f.team || r.team === f.team) && (opts.ignorePerson || !f.person || r.person === f.person) &&
       (opts.keepRunaway || f.runaway || !r.runaway));
   }
@@ -159,6 +160,21 @@
   }
 
   // values: plain strings, or [value, label] pairs when the label differs from the value
+  // Project: type-to-search like Client, but several can be picked; each pick shows as a removable tag.
+  let PROJECTS = [];  // [{ id, label }] for the chosen client
+  const projLabel = (id) => (PROJECTS.find((p) => p.id === id) || {}).label || id;
+  function renderProjects() {
+    $('#f-project-list').replaceChildren(...PROJECTS.filter((p) => !state.projects.has(p.id)).map((p) => el('option', { value: p.label })));
+    $('#f-project-tags').replaceChildren(...[...state.projects].map((id) => {
+      const x = el('button', { type: 'button', class: 'tag-x', title: 'Remove', 'aria-label': 'Remove ' + projLabel(id) }, '×');
+      x.addEventListener('click', (e) => { e.preventDefault(); state.projects.delete(id); renderProjects(); draw(); });
+      const tag = el('span', { class: 'tag' }, projLabel(id));
+      tag.append(x);
+      return tag;
+    }));
+    $('#f-project').placeholder = state.projects.size ? 'Add another project…' : 'All projects – type to search';
+  }
+
   function fillSelect(id, values, all) {
     const s = $(id), cur = s.value;
     const pairs = values.map((v) => (Array.isArray(v) ? v : [v, v]));
@@ -172,15 +188,17 @@
     CLIENTS = uniq(DATA.tasks.map((t) => t.client), DATA.projects.map((p) => p.service_group), DATA.sessions.map((r) => r.service_group));
     $('#f-client-list').replaceChildren(...CLIENTS.map((c) => el('option', { value: c })));
     const byClient = (c) => !f.client || c === f.client;
-    fillSelect('#f-service', uniq(DATA.tasks.filter((t) => byClient(t.client)).map((t) => t.service), DATA.sessions.filter((r) => byClient(r.service_group)).map((r) => r.service)), 'All services');
-    // Project: by id (names can repeat across clients); only projects of the chosen client / service
+    // Project: by id (names can repeat across clients); only projects of the chosen client
     const projs = new Map();
-    const addProj = (id, name, client, svc) => { if (id && name && byClient(client) && (!f.service || svc === f.service) && !projs.has(id)) projs.set(id, { name, client }); };
-    for (const p of DATA.projects) addProj(p.project_id, p.project, p.service_group, p.service);
-    for (const t of DATA.tasks) addProj(t.project_id, t.project, t.client, t.service);
-    for (const r of DATA.sessions) addProj(r.project_id, r.project, r.service_group, r.service);
+    const addProj = (id, name, client) => { if (id && name && byClient(client) && !projs.has(id)) projs.set(id, { name, client }); };
+    for (const p of DATA.projects) addProj(p.project_id, p.project, p.service_group);
+    for (const t of DATA.tasks) addProj(t.project_id, t.project, t.client);
+    for (const r of DATA.sessions) addProj(r.project_id, r.project, r.service_group);
     const nameCount = d3.rollup([...projs.values()], (v) => v.length, (p) => p.name);
-    fillSelect('#f-project', [...projs].map(([id, p]) => [id, nameCount.get(p.name) > 1 ? `${p.name} · ${p.client}` : p.name]).sort((a, b) => a[1].localeCompare(b[1])), 'All projects');
+    PROJECTS = [...projs].map(([id, p]) => ({ id, label: nameCount.get(p.name) > 1 ? `${p.name} · ${p.client}` : p.name })).sort((a, b) => a.label.localeCompare(b.label));
+    // a picked project that is not in the chosen client any more is dropped
+    for (const id of [...state.projects]) if (!projs.has(id)) state.projects.delete(id);
+    renderProjects();
     fillSelect('#f-team', uniq(DATA.people.map((p) => p.team)), 'All teams');
     fillSelect('#f-person', uniq(DATA.people.filter((p) => !f.team || p.team === f.team).map((p) => p.person)), 'All people');
   }
@@ -189,7 +207,8 @@
     const start = addDays(TODAY.slice(0, 8) + '01', -1).slice(0, 8) + '01';  // first day of last month
     $('#f-from').value = start;
     $('#f-to').value = TODAY;
-    for (const k of ['client', 'service', 'project', 'team', 'person']) $('#f-' + k).value = '';
+    for (const k of ['client', 'project', 'team', 'person']) $('#f-' + k).value = '';
+    state.projects.clear();
     $('#f-runaway').checked = false;
   }
 
@@ -616,7 +635,7 @@
     const openTasks = scopeTasks(f, { ignorePerson: true, ignoreTeam: true }).filter((t) => isOpen(t) && t.assignee);
     const tasksBy = d3.group(openTasks, (t) => t.assignee);
     const logs = DATA.sessions.filter((r) => r.date >= wFrom && r.date <= wTo && r.date < TODAY &&
-      (!f.client || r.service_group === f.client) && (!f.service || r.service === f.service) && (!f.project || r.project_id === f.project) && (f.runaway || !r.runaway));
+      (!f.client || r.service_group === f.client) && (!f.projects.size || f.projects.has(r.project_id)) && (f.runaway || !r.runaway));
     const logsBy = d3.group(logs, (r) => r.person);
     const cap = (c) => c.work * BENCH_PER_DAY;
 
@@ -941,7 +960,7 @@
     document.querySelectorAll('#wl-grain button').forEach((x) => x.classList.toggle('on', x === b));
     drawWorkload(filters());
   }));
-  for (const k of [...F, 'runaway']) $('#f-' + k).addEventListener('change', () => { if (k === 'client' || k === 'service' || k === 'team') refreshOptions(); draw(); });
+  for (const k of [...F, 'runaway']) $('#f-' + k).addEventListener('change', () => { if (k === 'client' || k === 'team') refreshOptions(); draw(); });
   // Client box: apply as soon as the text is a client name (picked from the list or typed in full) or cleared.
   const clientBox = $('#f-client');
   clientBox.addEventListener('input', () => {
@@ -955,8 +974,22 @@
     // Text that matches no client would look like a filter that isn't applied: clear it.
     if (clientBox.value.trim() && !matchClient(clientBox.value)) { clientBox.value = ''; refreshOptions(); draw(); }
   });
+  const projBox = $('#f-project');
+  projBox.addEventListener('input', () => {
+    const t = projBox.value.trim().toLowerCase();
+    const m = t && PROJECTS.find((p) => p.label.toLowerCase() === t);
+    if (!m) return;  // still typing
+    state.projects.add(m.id);
+    projBox.value = '';
+    renderProjects();
+    draw();
+  });
+  projBox.addEventListener('keydown', (e) => {
+    // Backspace in an empty box removes the last tag
+    if (e.key === 'Backspace' && !projBox.value && state.projects.size) { state.projects.delete([...state.projects].pop()); renderProjects(); draw(); }
+  });
+  projBox.addEventListener('blur', () => { projBox.value = ''; });
   $('#f-reset').addEventListener('click', () => { resetFilters(); refreshOptions(); draw(); });
-  $('#more-toggle').addEventListener('click', (e) => { const m = $('#more'); m.hidden = !m.hidden; e.currentTarget.setAttribute('aria-expanded', String(!m.hidden)); });
   $('#export').addEventListener('click', exportCsv);
   let width = innerWidth;
   addEventListener('resize', () => { if (Math.abs(innerWidth - width) > 8) { width = innerWidth; draw(); } });
