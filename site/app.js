@@ -217,6 +217,46 @@
   function showTip(ev, text) { tip.hidden = false; tip.textContent = text; tip.style.left = Math.min(ev.clientX + 12, innerWidth - 290) + 'px'; tip.style.top = ev.clientY + 14 + 'px'; }
   const hideTip = () => { tip.hidden = true; };
 
+  // ---------- drill-down: click a chart segment / point / bar to list what is in it ----------
+  const DRILL_COLS = {
+    project: [['Project'], ['Client'], ['Health'], ['Due'], ['Tasks done', 'num'], ['Issue']],
+    effort: [['Project'], ['Client'], ['Logged', 'num'], ['Estimated', 'num'], ['Used', 'num'], ['Due']],
+    task: [['Task'], ['Client'], ['Assignee'], ['State'], ['Due'], ['Finished']],
+    session: [['Date'], ['Person'], ['Task'], ['Client'], ['Hours', 'num']],
+  };
+  const DRILL_NOUN = { project: 'project', effort: 'project', task: 'task', session: 'time log' };
+  const STATE_PILL = { done: ['Completed', 'ok'], open: ['In progress', 'brand'], scheduled: ['Not started', 'hold'], overdue: ['Overdue', 'bad'], cancelled: ['Cancelled', 'hold'] };
+  const DRILL_SORT = {
+    project: (a, b) => (a.deadline || '9').localeCompare(b.deadline || '9'),
+    effort: (a, b) => (b.logged_hours || 0) - (a.logged_hours || 0),
+    task: (a, b) => (a.deadline || '9').localeCompare(b.deadline || '9'),
+    session: (a, b) => (b.date || '').localeCompare(a.date || '') || b.hours - a.hours,
+  };
+  function drillRow(kind, x) {
+    if (kind === 'project') return [linkOrText(x.project, x.url, x.service), x.service_group, pill(x.health, HEALTH_PILL[x.health] || 'hold'), fmtDay(x.deadline), [`${x.done}/${x.total}`, 'num'], x.issue || ''];
+    if (kind === 'effort') return [linkOrText(x.project, x.url, x.service), x.service_group, [h(x.logged_hours || 0), 'num'], [h(x.est_hours || 0), 'num'], [pct(x.est_hours ? (x.logged_hours || 0) / x.est_hours : NaN), 'num'], fmtDay(x.deadline)];
+    if (kind === 'task') return [linkOrText(x.name, x.url, x.project), x.client, x.assignee || '—', pill(...(STATE_PILL[x.st] || [x.st, 'hold'])), fmtDay(x.deadline), fmtDay(x.finished)];
+    return [fmtDay(x.date), x.person, linkOrText(x.task || x.log_name || '(no title)', '', x.project), x.service_group, [h(x.hours), 'num']];
+  }
+  const DRILL_MAX = 500;
+  function openList(title, kind, items, sub = '') {
+    hideTip();
+    const list = items.slice().sort(DRILL_SORT[kind]);
+    const n = list.length, noun = DRILL_NOUN[kind] + (n === 1 ? '' : 's');
+    $('#drill-title').textContent = title;
+    $('#drill-sub').textContent = [`${n} ${noun}`, kind === 'session' ? h(sum(list)) : '', sub, n > DRILL_MAX ? `showing the first ${DRILL_MAX}` : ''].filter(Boolean).join(' · ');
+    const head = el('tr');
+    for (const [t, c] of DRILL_COLS[kind]) head.append(el('th', c ? { class: c } : {}, t));
+    $('#drill-table thead').replaceChildren(head);
+    table('#drill-table', list.slice(0, DRILL_MAX).map((x) => drillRow(kind, x)), 'Nothing here.');
+    $('#drill .drill-body').scrollTop = 0;
+    $('#drill').hidden = false;
+    $('#drill-close').focus();
+  }
+  const closeList = () => { $('#drill').hidden = true; };
+  // for bars(): list the rows behind each bar
+  const drillBy = (rows, key, kind = 'session', title = (k) => k) => ({ kind, title, items: (k) => rows.filter((r) => key(r) === k) });
+
   function kpis(target, items) {
     $(target).replaceChildren(...items.map(({ icon, val, lbl, sub, trend, demo }) => {
       const k = el('div', { class: 'kpi' });
@@ -231,13 +271,14 @@
     }));
   }
 
-  function bars(target, pairs, { limit = 12, onPick, fmt = h, color } = {}) {
+  function bars(target, pairs, { limit = 12, onPick, fmt = h, color, drill } = {}) {
+    if (!onPick && drill) onPick = (name) => openList(drill.title(name), drill.kind, drill.items(name));
     const box = $(target);
     if (!pairs.length) { box.replaceChildren(el('div', { class: 'empty' }, 'No data in this selection.')); return; }
     const max = Math.max(...pairs.map((p) => p[1])) || 1;
     const total = d3.sum(pairs, (p) => p[1]);
     box.replaceChildren(...pairs.slice(0, limit).map(([name, v]) => {
-      const row = el('div', { class: 'bar-row' + (onPick ? ' click' : ''), title: name });
+      const row = el('div', { class: 'bar-row' + (onPick ? ' click' : ''), title: onPick ? `${name} · click to list` : name });
       const track = el('div', { class: 'track' });
       track.append(el('div', { class: 'fill', style: `width:${Math.max(1, (v / max) * 100)}%;${color ? 'background:' + color(name) : ''}` }));
       const val = el('span', { class: 'v' });
@@ -278,7 +319,7 @@
     return wrap;
   };
 
-  function donut(target, parts, centreLabel) {
+  function donut(target, parts, centreLabel, onPick) {
     const box = $(target);
     box.replaceChildren();
     const total = d3.sum(parts, (p) => p.v);
@@ -287,17 +328,33 @@
     const svg = d3.select(box).append('svg').attr('width', '100%').attr('viewBox', `0 0 ${S + 200} ${S}`).attr('role', 'img');
     const g = svg.append('g').attr('transform', `translate(${R},${R})`);
     const arcs = d3.pie().sort(null).value((p) => p.v).padAngle(0.012)(parts.filter((p) => p.v));
-    g.selectAll('path').data(arcs).join('path').attr('d', d3.arc().innerRadius(R * 0.66).outerRadius(R - 2).cornerRadius(3)).attr('fill', (a) => a.data.c)
-      .on('mousemove', (ev, a) => showTip(ev, `${a.data.n}: ${a.data.v} (${pct(a.data.v / total)})`)).on('mouseleave', hideTip);
-    g.append('text').attr('text-anchor', 'middle').attr('dy', '-0.1em').style('font-size', '30px').style('font-weight', 800).style('fill', 'var(--fg)').text(total);
-    g.append('text').attr('text-anchor', 'middle').attr('dy', '1.5em').style('font-size', '12px').text(centreLabel);
+    const arcN = d3.arc().innerRadius(R * 0.66).outerRadius(R - 8).cornerRadius(3);
+    const arcH = d3.arc().innerRadius(R * 0.63).outerRadius(R - 1).cornerRadius(3);
+    const clickable = (p) => onPick && p.v > 0;
+    const paths = g.selectAll('path').data(arcs).join('path').attr('class', 'seg').attr('d', arcN).attr('fill', (a) => a.data.c)
+      .classed('hit', (a) => clickable(a.data))
+      .on('mouseenter', (ev, a) => focus(a.data.n))
+      .on('mousemove', (ev, a) => showTip(ev, `${a.data.n}: ${a.data.v} (${pct(a.data.v / total)})${clickable(a.data) ? ' · click to list' : ''}`))
+      .on('mouseleave', () => { hideTip(); focus(null); })
+      .on('click', (ev, a) => clickable(a.data) && onPick(a.data));
+    const cNum = g.append('text').attr('text-anchor', 'middle').attr('dy', '-0.1em').style('font-size', '30px').style('font-weight', 800).style('fill', 'var(--fg)').text(total);
+    const cLbl = g.append('text').attr('text-anchor', 'middle').attr('dy', '1.5em').style('font-size', '12px').text(centreLabel);
     const lg = svg.append('g').attr('transform', `translate(${S + 22},${R - (parts.length * 26) / 2 + 6})`);
-    parts.forEach((p, i) => {
-      const row = lg.append('g').attr('transform', `translate(0,${i * 26})`);
-      row.append('circle').attr('r', 5).attr('cx', 5).attr('cy', 0).attr('fill', p.c);
-      row.append('text').attr('x', 18).attr('dy', '0.35em').style('font-size', '13px').style('fill', 'var(--fg)').text(p.n);
-      row.append('text').attr('x', 170).attr('dy', '0.35em').attr('text-anchor', 'end').style('font-size', '13px').text(`${p.v} (${pct(p.v / total)})`);
-    });
+    const rows = lg.selectAll('g').data(parts).join('g').attr('class', 'lg-row').attr('transform', (p, i) => `translate(0,${i * 26})`)
+      .classed('hit', clickable)
+      .on('mouseenter', (ev, p) => p.v && focus(p.n)).on('mouseleave', () => focus(null))
+      .on('click', (ev, p) => clickable(p) && onPick(p));
+    rows.append('rect').attr('x', -6).attr('y', -12).attr('width', 186).attr('height', 24).attr('rx', 6).attr('class', 'lg-bg');
+    rows.append('circle').attr('r', 5).attr('cx', 5).attr('cy', 0).attr('fill', (p) => p.c);
+    rows.append('text').attr('x', 18).attr('dy', '0.35em').style('font-size', '13px').style('fill', 'var(--fg)').text((p) => p.n);
+    rows.append('text').attr('x', 170).attr('dy', '0.35em').attr('text-anchor', 'end').style('font-size', '13px').text((p) => `${p.v} (${pct(p.v / total)})`);
+    function focus(name) {
+      paths.attr('d', (a) => (a.data.n === name ? arcH(a) : arcN(a))).style('opacity', (a) => (!name || a.data.n === name ? 1 : 0.3));
+      rows.style('opacity', (p) => (!name || p.n === name ? 1 : 0.45)).classed('on', (p) => p.n === name);
+      const p = name && parts.find((x) => x.n === name);
+      cNum.text(p ? p.v : total);
+      cLbl.text(p ? `${p.n} · ${pct(p.v / total)}` : centreLabel);
+    }
   }
 
   function trendChart(target, tasks, f) {
@@ -325,14 +382,20 @@
       .attr('d', d3.area().x((d) => x(d.w)).y0(H - m.b).y1((d) => y(d.rate)).curve(d3.curveMonotoneX));
     svg.append('path').datum(pts).attr('fill', 'none').attr('stroke', 'var(--brand)').attr('stroke-width', 2)
       .attr('d', d3.line().x((d) => x(d.w)).y((d) => y(d.rate)).curve(d3.curveMonotoneX));
-    svg.append('g').selectAll('circle').data(pts).join('circle').attr('cx', (d) => x(d.w)).attr('cy', (d) => y(d.rate)).attr('r', 4)
+    const guide = svg.append('line').attr('y1', m.t).attr('y2', H - m.b).attr('stroke', 'var(--brand)').attr('stroke-opacity', 0.35).attr('stroke-width', 1).style('display', 'none');
+    const dots = svg.append('g').selectAll('circle').data(pts).join('circle').attr('cx', (d) => x(d.w)).attr('cy', (d) => y(d.rate)).attr('r', 4)
       .attr('fill', 'var(--brand)').attr('stroke', 'var(--panel)').attr('stroke-width', 2);
+    const finishedIn = (w) => tasks.filter((t) => t.st === 'done' && t.finished && t.deadline && t.finished >= w && t.finished <= addDays(w, 6));
     const last = pts[pts.length - 1];
     svg.append('text').attr('x', x(last.w) - 6).attr('y', Math.max(m.t + 10, y(last.rate) - 10)).attr('text-anchor', 'end').style('font-weight', 700).style('fill', 'var(--brand)').text(pct(last.rate));
     // hover: one wide hit target per week
     const bw = (W - m.l - m.r) / weeks.length;
     svg.append('g').selectAll('rect').data(weeks).join('rect').attr('x', (d) => x(d.w) - bw / 2).attr('width', bw).attr('y', m.t).attr('height', H - m.t - m.b).attr('fill', 'transparent')
-      .on('mousemove', (ev, d) => showTip(ev, d.n ? `Week of ${fmtDay(d.w)}: ${d.ok} of ${d.n} on time (${pct(d.rate)})` : `Week of ${fmtDay(d.w)}: no finished tasks with a deadline`)).on('mouseleave', hideTip);
+      .classed('hit', (d) => d.n > 0)
+      .on('mouseenter', (ev, d) => { guide.attr('x1', x(d.w)).attr('x2', x(d.w)).style('display', null); dots.attr('r', (p) => (p.w === d.w ? 7 : 4)).style('opacity', (p) => (p.w === d.w ? 1 : 0.5)); })
+      .on('mousemove', (ev, d) => showTip(ev, d.n ? `Week of ${fmtDay(d.w)}: ${d.ok} of ${d.n} on time (${pct(d.rate)}) · click to list` : `Week of ${fmtDay(d.w)}: no finished tasks with a deadline`))
+      .on('mouseleave', () => { hideTip(); guide.style('display', 'none'); dots.attr('r', 4).style('opacity', 1); })
+      .on('click', (ev, d) => d.n && openList(`Tasks finished, week of ${fmtDay(d.w)}`, 'task', finishedIn(d.w), `${d.ok} on time (${pct(d.rate)})`));
   }
 
   function timeChart(rows) {
@@ -343,8 +406,9 @@
     const map = new Map();
     for (const r of rows) {
       const k = key(r);
-      if (!map.has(k)) map.set(k, { k, v: 0, l: label(k, r) });
+      if (!map.has(k)) map.set(k, { k, v: 0, l: label(k, r), rows: [] });
       map.get(k).v += r.hours;
+      map.get(k).rows.push(r);
     }
     const data = [...map.values()].sort((a, b) => (a.k < b.k ? -1 : 1));
     if (!data.length) { box.append(el('div', { class: 'empty' }, 'No hours in this selection.')); return; }
@@ -355,9 +419,11 @@
     svg.append('g').attr('transform', `translate(${m.l},0)`).call(d3.axisLeft(y).ticks(4).tickFormat((v) => v + 'h').tickSize(-(W - m.l - m.r))).call((g) => g.select('.domain').remove());
     const step = Math.ceil(data.length / Math.max(1, Math.floor(W / 70)));
     svg.append('g').attr('transform', `translate(0,${H - m.b})`).call(d3.axisBottom(x).tickValues(data.filter((_, i) => i % step === 0).map((d) => d.k)).tickFormat((k) => data.find((d) => d.k === k).l).tickSize(0).tickPadding(8)).call((g) => g.select('.domain').remove());
-    svg.append('g').selectAll('path').data(data).join('path').attr('fill', 'var(--brand)')
+    const tbars = svg.append('g').selectAll('path').data(data).join('path').attr('fill', 'var(--brand)').attr('class', 'hit')
       .attr('d', (d) => { const x0 = x(d.k), w = x.bandwidth(), y0 = y(0), y1 = y(d.v), r = Math.min(4, w / 2, y0 - y1); return `M${x0},${y0}V${y1 + r}Q${x0},${y1} ${x0 + r},${y1}H${x0 + w - r}Q${x0 + w},${y1} ${x0 + w},${y1 + r}V${y0}Z`; })
-      .on('mousemove', (ev, d) => showTip(ev, `${d.l}: ${h(d.v)}`)).on('mouseleave', hideTip);
+      .on('mouseenter', (ev, d) => tbars.style('opacity', (b) => (b === d ? 1 : 0.35)))
+      .on('mousemove', (ev, d) => showTip(ev, `${d.l}: ${h(d.v)} · click to list`)).on('mouseleave', () => { hideTip(); tbars.style('opacity', 1); })
+      .on('click', (ev, d) => openList(`Hours logged · ${d.l}`, 'session', d.rows));
   }
 
   function gantt(projects) {
@@ -379,17 +445,24 @@
     const tx = x(new Date(TODAY + 'T12:00:00Z'));
     svg.append('line').attr('x1', tx).attr('x2', tx).attr('y1', m.t - 4).attr('y2', H).attr('stroke', 'var(--brand)').attr('stroke-width', 1.5);
     svg.append('text').attr('x', tx).attr('y', m.t - 8).attr('text-anchor', 'middle').style('fill', 'var(--brand)').style('font-weight', 700).text('Today');
+    const gbars = [];
+    const ganttPick = (p) => openList(`${p.project} · tasks`, 'task', p.tasks, `${p.service_group} · ${p.health} · due ${fmtDay(p.deadline)}`);
     rows.forEach((p, i) => {
       const yy = m.t + i * RH;
       const name = `${p.project} · ${p.service_group}`;
-      svg.append('text').attr('x', 0).attr('y', yy + RH / 2).attr('dy', '0.35em').style('fill', 'var(--fg)').style('font-size', '12px')
+      svg.append('text').attr('x', 0).attr('y', yy + RH / 2).attr('dy', '0.35em').style('fill', 'var(--fg)').style('font-size', '12px').attr('class', 'hit')
+        .on('click', () => ganttPick(p))
         .text(name.length > (labelW - 14) / 6.8 ? name.slice(0, Math.floor((labelW - 14) / 6.8) - 1) + '…' : name).append('title').text(name);
       const s = p.start && p.start > w0 ? p.start : w0;
       const x0 = x(new Date(s + 'T00:00:00Z')), x1 = Math.max(x0 + 6, x(new Date(addDays(p.deadline, 1) + 'T00:00:00Z')));
-      svg.append('rect').attr('x', x0).attr('y', yy + 6).attr('width', x1 - x0).attr('height', RH - 12).attr('rx', 4)
-        .attr('fill', HEALTH_COLOR[p.health] || 'var(--brand)').attr('opacity', 0.9)
-        .on('mousemove', (ev) => showTip(ev, `${p.project} (${p.service_group}) · ${p.health} · due ${fmtDay(p.deadline)} · ${p.done}/${p.total} tasks done${p.issue ? ' · ' + p.issue : ''}`))
-        .on('mouseleave', hideTip);
+      const bar = svg.append('rect').attr('x', x0).attr('y', yy + 6).attr('width', x1 - x0).attr('height', RH - 12).attr('rx', 4)
+        .attr('fill', HEALTH_COLOR[p.health] || 'var(--brand)').attr('class', 'hit')
+        .on('mouseenter', () => gbars.forEach((b) => b.style('opacity', b === bar ? 1 : 0.35)))
+        .on('mousemove', (ev) => showTip(ev, `${p.project} (${p.service_group}) · ${p.health} · due ${fmtDay(p.deadline)} · ${p.done}/${p.total} tasks done${p.issue ? ' · ' + p.issue : ''} · click to list tasks`))
+        .on('mouseleave', () => { hideTip(); gbars.forEach((b) => b.style('opacity', 0.9)); })
+        .on('click', () => ganttPick(p))
+        .style('opacity', 0.9);
+      gbars.push(bar);
     });
   }
 
@@ -406,11 +479,13 @@
     const y = d3.scaleLinear().domain([0, d3.max(by, (d) => Math.max(d[1].est, d[1].log)) || 1]).nice().range([H - m.b, m.t]);
     svg.append('g').attr('transform', `translate(${m.l},0)`).call(d3.axisLeft(y).ticks(4).tickFormat((v) => v + 'h').tickSize(-(W - m.l - m.r))).call((g) => g.select('.domain').remove());
     svg.append('g').attr('transform', `translate(0,${H - m.b})`).call(d3.axisBottom(x0).tickSize(0).tickPadding(8).tickFormat((s) => { const n = Math.max(4, Math.floor(x0.bandwidth() / 6.5)); return s.length > n ? s.slice(0, n - 1) + '…' : s; })).call((g) => g.select('.domain').remove());
-    const g = svg.append('g').selectAll('g').data(by).join('g').attr('transform', (d) => `translate(${x0(d[0])},0)`);
+    const g = svg.append('g').selectAll('g').data(by).join('g').attr('transform', (d) => `translate(${x0(d[0])},0)`).attr('class', 'hit')
+      .on('mouseenter', (ev, d) => g.style('opacity', (o) => (o === d ? 1 : 0.35))).on('mouseleave', () => g.style('opacity', 1))
+      .on('click', (ev, d) => openList(`${d[0]} · logged vs estimated`, 'effort', projects.filter((p) => p.service === d[0] && (p.est_hours || p.logged_hours)), `${h(d[1].log)} logged of ${h(d[1].est)} estimated`));
     g.selectAll('rect').data((d) => [['log', d[1].log, d[0], d[1]], ['est', d[1].est, d[0], d[1]]]).join('rect')
       .attr('x', (d) => x1(d[0])).attr('width', x1.bandwidth()).attr('y', (d) => y(d[1])).attr('height', (d) => y(0) - y(d[1])).attr('rx', 3)
       .attr('fill', (d) => (d[0] === 'log' ? 'var(--brand)' : 'var(--soft)'))
-      .on('mousemove', (ev, d) => showTip(ev, `${d[2]}: ${h(d[3].log)} logged of ${h(d[3].est)} estimated${d[3].est ? ` (${pct(d[3].log / d[3].est)})` : ''}`)).on('mouseleave', hideTip);
+      .on('mousemove', (ev, d) => showTip(ev, `${d[2]}: ${h(d[3].log)} logged of ${h(d[3].est)} estimated${d[3].est ? ` (${pct(d[3].log / d[3].est)})` : ''} · click to list projects`)).on('mouseleave', hideTip);
   }
 
   function listItems(target, items, empty) {
@@ -449,7 +524,7 @@
     ]);
 
     const counts = HEALTH.map((x) => ({ n: x.k, v: active.filter((p) => p.health === x.k).length, c: x.c }));
-    donut('#health-donut', counts, 'Projects');
+    donut('#health-donut', counts, 'Projects', (p) => openList(`${p.n} projects`, 'project', active.filter((x) => x.health === p.n)));
     trendChart('#trend', tasks, f);
 
     const od = overdue.slice().sort((a, b) => (a.deadline < b.deadline ? -1 : 1));
@@ -461,7 +536,7 @@
     $('#attn-count').textContent = `(${attn.length})`;
     table('#attn-table', attn.map((p) => [linkOrText(p.project, p.url, p.service), p.service_group, pill(p.health, HEALTH_PILL[p.health]), fmtDay(p.deadline), p.issue]), 'No project needs attention.');
 
-    bars('#bars-service', groupSum(rows, (r) => r.service), { limit: 8 });
+    bars('#bars-service', groupSum(rows, (r) => r.service), { limit: 8, drill: drillBy(rows, (r) => r.service, 'session', (k) => `Hours logged · ${k}`) });
   }
 
   function drawDelivery(f) {
@@ -481,11 +556,11 @@
     gantt(projects);
     const n = (s) => tasks.filter((t) => t.st === s).length;
     donut('#donut', [
-      { n: 'Completed', v: n('done'), c: 'var(--brand)' },
-      { n: 'In progress', v: n('open'), c: 'var(--brand-2)' },
-      { n: 'Not started', v: n('scheduled'), c: 'var(--hold)' },
-      { n: 'Overdue', v: n('overdue'), c: 'var(--bad)' },
-    ], 'Tasks');
+      { n: 'Completed', v: n('done'), c: 'var(--brand)', st: 'done' },
+      { n: 'In progress', v: n('open'), c: 'var(--brand-2)', st: 'open' },
+      { n: 'Not started', v: n('scheduled'), c: 'var(--hold)', st: 'scheduled' },
+      { n: 'Overdue', v: n('overdue'), c: 'var(--bad)', st: 'overdue' },
+    ], 'Tasks', (p) => openList(`${p.n} tasks`, 'task', tasks.filter((t) => t.st === p.st)));
     trendChart('#trend2', all, f);
 
     const soon = all.filter((t) => isOpen(t) && t.deadline && t.deadline >= TODAY && t.deadline <= addDays(TODAY, 7)).sort((a, b) => (a.deadline < b.deadline ? -1 : 1));
@@ -493,13 +568,18 @@
 
     const open = all.filter(isOpen);
     const risks = [
-      ['Overdue tasks', all.filter((t) => t.st === 'overdue').length, 'var(--bad)'],
-      ['Projects past their deadline', active.filter((p) => p.dueIn !== null && p.dueIn < 0).length, 'var(--bad)'],
-      ['Open tasks with no assignee', open.filter((t) => !t.assignee).length, 'var(--warn)'],
-      ['Open tasks with no deadline', open.filter((t) => !t.deadline).length, 'var(--warn)'],
-      ['Due in the next 2 days', soon.filter((t) => t.deadline <= addDays(TODAY, 2)).length, 'var(--brand)'],
+      ['Overdue tasks', all.filter((t) => t.st === 'overdue'), 'var(--bad)', 'task'],
+      ['Projects past their deadline', active.filter((p) => p.dueIn !== null && p.dueIn < 0), 'var(--bad)', 'project'],
+      ['Open tasks with no assignee', open.filter((t) => !t.assignee), 'var(--warn)', 'task'],
+      ['Open tasks with no deadline', open.filter((t) => !t.deadline), 'var(--warn)', 'task'],
+      ['Due in the next 2 days', soon.filter((t) => t.deadline <= addDays(TODAY, 2)), 'var(--brand)', 'task'],
     ];
-    listItems('#risk-list', risks.map(([lbl, v, c]) => { const li = el('li'); li.append(el('span', { class: 'dot', style: `background:${c}` }), el('span', {}, lbl), el('span', { class: 'n' }, String(v))); return li; }), '');
+    listItems('#risk-list', risks.map(([lbl, items, c, kind]) => {
+      const li = el('li', items.length ? { class: 'click', title: 'Click to list' } : {});
+      li.append(el('span', { class: 'dot', style: `background:${c}` }), el('span', {}, lbl), el('span', { class: 'n' }, String(items.length)));
+      if (items.length) li.addEventListener('click', () => openList(lbl, kind, items));
+      return li;
+    }), '');
 
     const od = all.filter((t) => t.st === 'overdue').sort((a, b) => (a.deadline < b.deadline ? -1 : 1));
     table('#overdue-table', od.map((t) => [linkOrText(t.name, t.url, t.project), t.client, t.assignee || '—', fmtDay(t.deadline), [`${daysBetween(t.deadline, TODAY)}d`, 'num bad']]), 'Nothing overdue.');
@@ -781,7 +861,7 @@
     bars('#bars-util', teams.map((team) => {
       const n = DATA.people.filter((p) => p.team === team).length;
       return [team, n && days ? sum(rows.filter((r) => r.team === team)) / (n * days * BENCH_PER_DAY) : 0];
-    }).sort((a, b) => b[1] - a[1]), { fmt: pct, limit: 20, color: (t) => 'var(--brand)' });
+    }).sort((a, b) => b[1] - a[1]), { fmt: pct, limit: 20, color: (t) => 'var(--brand)', drill: drillBy(rows, (r) => r.team, 'session', (k) => `Hours logged · ${k}`) });
 
     estChart(projectRows(f));
 
@@ -843,7 +923,8 @@
       tbox.append(block);
     }
 
-    bars('#bars-project', groupSum(sessionRows(f), (r) => `${r.project} (${r.service_group})`));
+    const projKey = (r) => `${r.project} (${r.service_group})`;
+    bars('#bars-project', groupSum(sessionRows(f), projKey), { drill: drillBy(sessionRows(f), projKey, 'session', (k) => `Hours logged · ${k}`) });
     const card = $('#person-card');
     card.hidden = !f.person;
     if (f.person) {
@@ -872,8 +953,8 @@
     table('#scope-table', [...m.values()].sort((a, b) => (a.c === b.c ? b.h - a.h : a.c < b.c ? -1 : 1)).map((x) => [x.c, x.s, [h(x.h), 'num'], [x.t.size, 'num'], [x.p.size, 'num']]));
     const revTasks = new Map();
     for (const r of rev) { const k = `${r.task} (${r.service_group})`; revTasks.set(k, (revTasks.get(k) || 0) + 1); }
-    bars('#rev-list', [...revTasks.entries()].sort((a, b) => b[1] - a[1]), { fmt: (v) => v + (v === 1 ? ' log' : ' logs') });
-    bars('#internal-list', groupSum(internal, (r) => r.person));
+    bars('#rev-list', [...revTasks.entries()].sort((a, b) => b[1] - a[1]), { fmt: (v) => v + (v === 1 ? ' log' : ' logs'), drill: drillBy(rev, (r) => `${r.task} (${r.service_group})`, 'session', (k) => `Revision logs · ${k}`) });
+    bars('#internal-list', groupSum(internal, (r) => r.person), { drill: drillBy(internal, (r) => r.person, 'session', (k) => `Internal & clock-in · ${k}`) });
   }
 
   function drawQuality(f) {
@@ -896,7 +977,7 @@
     table('#runaway-table', run.sort((a, b) => b.hours - a.hours).map((r) => [r.person, r.date, r.task, [h(r.hours), 'num']]), 'None.');
     const by = new Map();
     for (const r of untitled) by.set(r.person, (by.get(r.person) || 0) + 1);
-    bars('#untitled-list', [...by.entries()].sort((a, b) => b[1] - a[1]), { fmt: String, limit: 40 });
+    bars('#untitled-list', [...by.entries()].sort((a, b) => b[1] - a[1]), { fmt: String, limit: 40, drill: drillBy(untitled, (r) => r.person, 'session', (k) => `Logs without a title · ${k}`) });
   }
 
   function draw() {
@@ -989,6 +1070,9 @@
     if (e.key === 'Backspace' && !projBox.value && state.projects.size) { state.projects.delete([...state.projects].pop()); renderProjects(); draw(); }
   });
   projBox.addEventListener('blur', () => { projBox.value = ''; });
+  $('#drill-close').addEventListener('click', closeList);
+  $('#drill').addEventListener('click', (e) => { if (e.target === e.currentTarget) closeList(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#drill').hidden) closeList(); });
   $('#f-reset').addEventListener('click', () => { resetFilters(); refreshOptions(); draw(); });
   $('#export').addEventListener('click', exportCsv);
   let width = innerWidth;
